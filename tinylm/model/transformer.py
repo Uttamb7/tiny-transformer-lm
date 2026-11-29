@@ -140,6 +140,7 @@ class GPT(nn.Module):
         top_k: int | None = None,
         top_p: float | None = None,
         min_p: float | None = None,
+        typical_p: float | None = None,
         eos_token_id: int | None = None,
         min_new_tokens: int = 0,
         repetition_penalty: float = 1.0,
@@ -196,6 +197,13 @@ class GPT(nn.Module):
             or not 0 < min_p <= 1
         ):
             raise ValueError("min_p must be finite and in (0, 1]")
+        if typical_p is not None and (
+            not isinstance(typical_p, (int, float))
+            or isinstance(typical_p, bool)
+            or not math.isfinite(typical_p)
+            or not 0 < typical_p <= 1
+        ):
+            raise ValueError("typical_p must be finite and in (0, 1]")
         if (
             not isinstance(repetition_penalty, (int, float))
             or isinstance(repetition_penalty, bool)
@@ -368,6 +376,23 @@ class GPT(nn.Module):
                 cum_probs = torch.cumsum(probs, dim=-1)
                 sorted_mask = cum_probs - probs > top_p
                 sorted_logits[sorted_mask] = float("-inf")
+                logits = torch.full_like(logits, float("-inf")).scatter(
+                    1, sorted_idx, sorted_logits
+                )
+
+            if typical_p is not None:
+                log_probs = F.log_softmax(logits, dim=-1)
+                probs = log_probs.exp()
+                entropy = -torch.where(
+                    torch.isfinite(log_probs), log_probs * probs, 0
+                ).sum(dim=-1, keepdim=True)
+                shifted = (-log_probs - entropy).abs()
+                _, sorted_idx = torch.sort(shifted)
+                sorted_logits = torch.gather(logits, 1, sorted_idx)
+                sorted_probs = torch.gather(probs, 1, sorted_idx)
+                sorted_logits[torch.cumsum(sorted_probs, dim=-1) - sorted_probs > typical_p] = (
+                    float("-inf")
+                )
                 logits = torch.full_like(logits, float("-inf")).scatter(
                     1, sorted_idx, sorted_logits
                 )

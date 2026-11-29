@@ -120,6 +120,9 @@ python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --gr
 # Keep tokens whose probability is at least 5% of the most likely token
 python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --min-p 0.05
 
+# Keep locally typical tokens until they cover 90% probability mass
+python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --typical-p 0.9
+
 # Penalize frequently repeated tokens and any token already present
 python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --frequency-penalty 0.2 --presence-penalty 0.1
 
@@ -153,6 +156,8 @@ and other PyTorch random draws.
 `--greedy` chooses the highest eligible logit at every step; sampling remains the default.
 `--min-p P` removes tokens below `P` times the most likely token's probability for
 each sample, and can be combined with top-k and top-p filtering.
+`--typical-p P` ranks eligible tokens by how close their surprisal is to the row's
+expected entropy, then retains the smallest ranked set covering probability mass `P`.
 `--frequency-penalty P` subtracts `P` for every prior occurrence of a token in each
 sample; `--presence-penalty P` subtracts `P` once when a token has appeared at all.
 Both default to zero and include the prompt plus the generated continuation.

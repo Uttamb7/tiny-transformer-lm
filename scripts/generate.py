@@ -81,6 +81,10 @@ def main() -> None:
         help="discard tokens below this fraction of the most likely token",
     )
     parser.add_argument(
+        "--typical-p", type=float, default=None,
+        help="keep locally typical tokens up to this probability mass",
+    )
+    parser.add_argument(
         "--repetition-penalty", type=float, default=1.0,
         help="reduce logits for tokens already present in the sequence (must be >= 1)",
     )
@@ -212,6 +216,7 @@ def main() -> None:
             top_k=args.top_k,
             top_p=args.top_p,
             min_p=args.min_p,
+            typical_p=args.typical_p,
             eos_token_id=eos_token_id,
             min_new_tokens=args.min_new_tokens,
             repetition_penalty=args.repetition_penalty,
