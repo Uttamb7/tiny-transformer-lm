@@ -116,6 +116,11 @@ def test_generate_appends_requested_number_of_tokens() -> None:
         (torch.ones(1, 1, dtype=torch.long), {"min_p": float("inf")}, "in \\(0, 1]"),
         (torch.ones(1, 1, dtype=torch.long), {"typical_p": 0}, "in \\(0, 1]"),
         (torch.ones(1, 1, dtype=torch.long), {"typical_p": float("nan")}, "in \\(0, 1]"),
+        (torch.ones(1, 1, dtype=torch.long), {"logit_bias": {64: 1}}, "vocabulary"),
+        (torch.ones(1, 1, dtype=torch.long), {"logit_bias": {True: 1}}, "vocabulary"),
+        (torch.ones(1, 1, dtype=torch.long), {"logit_bias": {1: True}}, "finite"),
+        (torch.ones(1, 1, dtype=torch.long), {"logit_bias": {1: float("nan")}}, "finite"),
+        (torch.ones(1, 1, dtype=torch.long), {"logit_bias": [(1, 1)]}, "map"),
         (torch.ones(1, 1, dtype=torch.long), {"repetition_penalty": 0.9}, "at least 1"),
         (torch.ones(1, 1, dtype=torch.long), {"repetition_penalty": float("inf")}, "at least 1"),
         (torch.ones(1, 1, dtype=torch.long), {"no_repeat_ngram_size": 0}, "positive integer"),
@@ -201,6 +206,28 @@ def test_greedy_generation_selects_each_rows_highest_eligible_logit(monkeypatch)
         prompt, max_new_tokens=1, do_sample=False, top_k=2, top_p=0.9, use_cache=False
     )
     assert out[:, -1].tolist() == [4, 6]
+
+
+def test_logit_bias_changes_selection_but_not_suppression(monkeypatch) -> None:
+    model = GPT(make_config())
+
+    def forward(idx):
+        logits = torch.full((idx.size(0), 1, model.config.vocab_size), -100.0)
+        logits[:, :, 2], logits[:, :, 3] = 1.0, 2.0
+        return logits, None
+
+    monkeypatch.setattr(model, "forward", forward)
+    prompt = torch.tensor([[1]])
+    biased = model.generate(
+        prompt, max_new_tokens=1, logit_bias={2: 2}, do_sample=False, use_cache=False
+    )
+    suppressed = model.generate(
+        prompt, max_new_tokens=1, logit_bias={2: 2}, suppress_token_ids=[2],
+        do_sample=False, use_cache=False,
+    )
+
+    assert biased[0, -1].item() == 2
+    assert suppressed[0, -1].item() == 3
 
 
 @pytest.mark.parametrize("repeated_logit,new_logit", [(10.0, 9.0), (-1.0, -1.5)])

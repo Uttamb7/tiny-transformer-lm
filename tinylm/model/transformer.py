@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 import torch
 import torch.nn as nn
@@ -143,6 +143,7 @@ class GPT(nn.Module):
         typical_p: float | None = None,
         eos_token_id: int | None = None,
         min_new_tokens: int = 0,
+        logit_bias: Mapping[int, float] | None = None,
         repetition_penalty: float = 1.0,
         frequency_penalty: float = 0.0,
         presence_penalty: float = 0.0,
@@ -204,6 +205,22 @@ class GPT(nn.Module):
             or not 0 < typical_p <= 1
         ):
             raise ValueError("typical_p must be finite and in (0, 1]")
+        if logit_bias is None:
+            biases: dict[int, float] = {}
+        elif not isinstance(logit_bias, Mapping) or any(
+            not isinstance(token_id, int)
+            or isinstance(token_id, bool)
+            or not 0 <= token_id < self.config.vocab_size
+            or not isinstance(bias, (int, float))
+            or isinstance(bias, bool)
+            or not math.isfinite(bias)
+            for token_id, bias in logit_bias.items()
+        ):
+            raise ValueError(
+                "logit_bias must map model vocabulary token IDs to finite numbers"
+            )
+        else:
+            biases = dict(logit_bias)
         if (
             not isinstance(repetition_penalty, (int, float))
             or isinstance(repetition_penalty, bool)
@@ -307,7 +324,10 @@ class GPT(nn.Module):
                     logits, cache = self._forward_cached(idx_cond)
                 else:
                     logits, _ = self(idx_cond)
-            logits = logits[:, -1, :] / temperature
+            logits = logits[:, -1, :]
+            for token_id, bias in biases.items():
+                logits[:, token_id] += bias
+            logits /= temperature
 
             if repetition_penalty != 1:
                 repeated = torch.gather(logits, 1, idx)

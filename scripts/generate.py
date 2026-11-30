@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import torch
@@ -30,6 +31,17 @@ def nonnegative_int(value: str) -> int:
     parsed = int(value)
     if parsed < 0:
         raise argparse.ArgumentTypeError("must be a nonnegative integer")
+    return parsed
+
+
+def parse_logit_bias(value: str) -> tuple[int, float]:
+    try:
+        token, bias = value.split("=", 1)
+        parsed = (int(token), float(bias))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("must be TOKEN_ID=finite_bias") from error
+    if parsed[0] < 0 or not math.isfinite(parsed[1]):
+        raise argparse.ArgumentTypeError("must be TOKEN_ID=finite_bias")
     return parsed
 
 
@@ -83,6 +95,10 @@ def main() -> None:
     parser.add_argument(
         "--typical-p", type=float, default=None,
         help="keep locally typical tokens up to this probability mass",
+    )
+    parser.add_argument(
+        "--logit-bias", action="append", type=parse_logit_bias, default=[],
+        metavar="TOKEN_ID=BIAS", help="add a finite bias to a vocabulary token (repeatable)",
     )
     parser.add_argument(
         "--repetition-penalty", type=float, default=1.0,
@@ -149,6 +165,9 @@ def main() -> None:
         parser.error("--include-token-ids requires --json")
     if args.include_logprobs and not args.include_token_ids:
         parser.error("--include-logprobs requires --include-token-ids")
+    logit_bias = dict(args.logit_bias)
+    if len(logit_bias) != len(args.logit_bias):
+        parser.error("duplicate --logit-bias token ID")
 
     prompt = args.prompt if args.prompt is not None else "\n"
     if args.prompt_file is not None:
@@ -219,6 +238,7 @@ def main() -> None:
             typical_p=args.typical_p,
             eos_token_id=eos_token_id,
             min_new_tokens=args.min_new_tokens,
+            logit_bias=logit_bias,
             repetition_penalty=args.repetition_penalty,
             frequency_penalty=args.frequency_penalty,
             presence_penalty=args.presence_penalty,

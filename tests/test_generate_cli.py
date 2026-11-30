@@ -330,6 +330,12 @@ def test_generate_cli_optional_eos_and_unknown_token(tmp_path: Path) -> None:
     assert "min_p must be finite and in (0, 1]" in invalid_min_p.stderr
     typical = run("--typical-p", "0.5", "--top-k", "1")
     assert typical.returncode == 0, typical.stderr
+    biased = run(
+        "--json", "--include-token-ids", "--continuation-only", "--prompt", "Hi",
+        "--max-new-tokens", "1", "--logit-bias", "0=1000", "--greedy",
+    )
+    assert biased.returncode == 0, biased.stderr
+    assert json.loads(biased.stdout)["token_ids"] == [[0]]
     invalid_typical_p = run("--typical-p", "0")
     assert invalid_typical_p.returncode == 2
     assert "typical_p must be finite and in (0, 1]" in invalid_typical_p.stderr
@@ -345,6 +351,21 @@ def test_generate_cli_optional_eos_and_unknown_token(tmp_path: Path) -> None:
     )
     assert invalid_samples.returncode == 2
     assert "must be a positive integer" in invalid_samples.stderr
+    for values, message in [
+        (["broken"], "TOKEN_ID=finite_bias"),
+        (["1=inf"], "TOKEN_ID=finite_bias"),
+        (["1=2", "1=3"], "duplicate --logit-bias token ID"),
+    ]:
+        invalid_bias = subprocess.run(
+            [sys.executable, command[1], "--checkpoint", str(tmp_path / "missing.pt"),
+             *(part for value in values for part in ("--logit-bias", value))],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert invalid_bias.returncode == 2
+        assert message in invalid_bias.stderr
+    out_of_range_bias = run("--logit-bias", "257=1")
+    assert out_of_range_bias.returncode == 2
+    assert "model vocabulary token IDs" in out_of_range_bias.stderr
     token_ids_without_json = subprocess.run(
         [sys.executable, command[1], "--checkpoint", str(tmp_path / "missing.pt"),
          "--include-token-ids"], capture_output=True, text=True, timeout=30,
