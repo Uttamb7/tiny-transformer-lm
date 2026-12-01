@@ -114,6 +114,9 @@ python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --ma
 # Reproduce the sampling stream without changing PyTorch's global RNG
 python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --seed 42
 
+# Sample eight candidates and return the two with the highest cumulative log probability
+python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --best-of 8 --num-samples 2
+
 # Choose the highest-logit token at each step instead of sampling
 python scripts/generate.py --checkpoint runs/tiny/best.pt --prompt "ROMEO:" --greedy
 
@@ -153,6 +156,8 @@ Generation uses the full token budget by default. `--eos-token` must name a spec
 token in the loaded tokenizer; the generated end token is retained in the output.
 `--seed` controls a dedicated generation sampling stream, isolated from model loading
 and other PyTorch random draws.
+`--best-of N` samples `N` candidates and returns `--num-samples` candidates ranked by
+cumulative generated-token log probability through the first configured stop.
 `--greedy` chooses the highest eligible logit at every step; sampling remains the default.
 `--min-p P` removes tokens below `P` times the most likely token's probability for
 each sample, and can be combined with top-k and top-p filtering.

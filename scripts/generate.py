@@ -85,6 +85,10 @@ def main() -> None:
         "--num-samples", type=positive_int, default=1,
         help="number of completions to generate in one batch",
     )
+    parser.add_argument(
+        "--best-of", type=positive_int, default=None,
+        help="sample this many candidates and return the highest cumulative log-probability",
+    )
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=50)
     parser.add_argument("--top-p", type=float, default=None)
@@ -165,6 +169,12 @@ def main() -> None:
         parser.error("--include-token-ids requires --json")
     if args.include_logprobs and not args.include_token_ids:
         parser.error("--include-logprobs requires --include-token-ids")
+    if args.best_of is not None and args.best_of < args.num_samples:
+        parser.error("--best-of must be at least --num-samples")
+    if args.best_of is not None and args.greedy:
+        parser.error("--best-of requires stochastic generation")
+    if args.best_of is not None and args.max_new_tokens < 1:
+        parser.error("--best-of requires at least one new token")
     logit_bias = dict(args.logit_bias)
     if len(logit_bias) != len(args.logit_bias):
         parser.error("duplicate --logit-bias token ID")
@@ -224,7 +234,7 @@ def main() -> None:
         print(f"loaded checkpoint from step {ckpt['step']} (val_loss={ckpt['val_loss']:.4f})")
 
     idx = torch.tensor([prompt_ids], dtype=torch.long, device=args.device).repeat(
-        args.num_samples, 1
+        args.best_of or args.num_samples, 1
     )
 
     try:
@@ -250,11 +260,11 @@ def main() -> None:
             stop_sequences=stop_sequences,
             do_sample=not args.greedy,
             generator=generator,
-            return_logprobs=args.include_logprobs,
+            return_logprobs=args.include_logprobs or args.best_of is not None,
         )
     except ValueError as error:
         parser.error(str(error))
-    if args.include_logprobs:
+    if args.include_logprobs or args.best_of is not None:
         assert isinstance(generated, tuple)
         out_ids, generated_logprobs = generated
     else:
@@ -263,10 +273,23 @@ def main() -> None:
     display_stops = [*stop_sequences]
     if eos_token_id is not None:
         display_stops.append([eos_token_id])
+    selected_rows = list(range(len(out_ids)))
+    if args.best_of is not None:
+        assert generated_logprobs is not None
+        selected_rows.sort(
+            key=lambda row: -sum(
+                generated_logprobs[row][
+                    : len(trim_at_stop(out_ids[row].tolist(), len(prompt_ids), display_stops))
+                    - len(prompt_ids)
+                ]
+            )
+        )
+        selected_rows = selected_rows[: args.num_samples]
     decoded = []
     displayed_ids = []
     displayed_logprobs: list[list[float | None]] = []
-    for row_number, row in enumerate(out_ids):
+    for row_number in selected_rows:
+        row = out_ids[row_number]
         ids = trim_at_stop(row.tolist(), len(prompt_ids), display_stops)
         continuation_length = len(ids) - len(prompt_ids)
         scores = (

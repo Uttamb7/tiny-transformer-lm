@@ -180,6 +180,74 @@ def test_generate_cli_encodes_suppressed_text_with_prompt_policy(tmp_path, monke
     ]
 
 
+def test_generate_cli_ranks_best_of_candidates_and_keeps_outputs_aligned(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    tokenizer = ByteLevelBPETokenizer.train("", vocab_size=256)
+    tokenizer_path = tmp_path / "tokenizer.json"
+    tokenizer.save(tokenizer_path)
+    prompt_ids = tokenizer.encode("P")
+
+    class Model:
+        config = GPTConfig(vocab_size=tokenizer.vocab_size)
+
+        def generate(self, idx, **options):
+            assert idx.size(0) == 3
+            assert options["return_logprobs"] is True
+            rows = [
+                prompt_ids + tokenizer.encode("a!z"),
+                prompt_ids + tokenizer.encode("bcd"),
+                prompt_ids + tokenizer.encode("def"),
+            ]
+            return torch.tensor(rows), [
+                [-0.1, -0.1, -100.0],
+                [-0.2, -0.2, -0.2],
+                [-0.2, -0.2, -0.2],
+            ]
+
+    monkeypatch.setitem(
+        generate_cli["main"].__globals__,
+        "load_model",
+        lambda checkpoint_path, device: (Model(), {"step": 0, "val_loss": 0.0}),
+    )
+    monkeypatch.setattr(
+        sys, "argv",
+        [
+            "generate.py", "--checkpoint", str(tmp_path / "unused.pt"),
+            "--tokenizer", str(tokenizer_path), "--device", "cpu", "--prompt", "P",
+            "--stop", "!", "--best-of", "3", "--num-samples", "2", "--json",
+            "--include-token-ids", "--include-logprobs", "--continuation-only",
+        ],
+    )
+
+    generate_cli["main"]()
+    result = json.loads(capsys.readouterr().out)
+
+    assert result["completions"] == ["a!", "bcd"]
+    assert result["token_ids"] == [tokenizer.encode("a!"), tokenizer.encode("bcd")]
+    assert result["token_logprobs"] == [[-0.1, -0.1], [-0.2, -0.2, -0.2]]
+
+
+@pytest.mark.parametrize(
+    "arguments,message",
+    [
+        (["--best-of", "1", "--num-samples", "2"], "at least --num-samples"),
+        (["--best-of", "2", "--greedy"], "requires stochastic generation"),
+        (["--best-of", "2", "--max-new-tokens", "0"], "at least one new token"),
+    ],
+)
+def test_generate_cli_rejects_invalid_best_of_before_loading(arguments, message) -> None:
+    script = Path(__file__).resolve().parents[1] / "scripts" / "generate.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--checkpoint", "missing.pt", *arguments],
+        capture_output=True, text=True, timeout=30,
+    )
+
+    assert result.returncode == 2
+    assert message in result.stderr
+    assert "No such file" not in result.stderr
+
+
 def test_generate_cli_optional_eos_and_unknown_token(tmp_path: Path) -> None:
     tokenizer = ByteLevelBPETokenizer.train("", vocab_size=256)
     tokenizer_path = tmp_path / "tokenizer.json"
@@ -254,6 +322,9 @@ def test_generate_cli_optional_eos_and_unknown_token(tmp_path: Path) -> None:
     assert batched.returncode == 0, batched.stderr
     assert batched.stdout.count("--- sample ") == 3
     assert batched.stdout.count("Hi" + "<|endoftext|>" * 3) == 3
+    best_of = run("--best-of", "3", "--num-samples", "2")
+    assert best_of.returncode == 0, best_of.stderr
+    assert best_of.stdout.count("--- sample ") == 2
     json_prompt = "Hé\n"
     json_single = run("--json", "--prompt", json_prompt, "--max-new-tokens", "0")
     assert json_single.returncode == 0, json_single.stderr
