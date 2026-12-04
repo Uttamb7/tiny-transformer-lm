@@ -89,6 +89,10 @@ def main() -> None:
         "--best-of", type=positive_int, default=None,
         help="sample this many candidates and return the highest cumulative log-probability",
     )
+    parser.add_argument(
+        "--best-of-score", choices=("sum", "mean"), default=None,
+        help="rank --best-of candidates by summed (default) or mean token log-probability",
+    )
     parser.add_argument("--temperature", type=float, default=0.8)
     parser.add_argument("--top-k", type=int, default=50)
     parser.add_argument("--top-p", type=float, default=None)
@@ -175,6 +179,8 @@ def main() -> None:
         parser.error("--best-of requires stochastic generation")
     if args.best_of is not None and args.max_new_tokens < 1:
         parser.error("--best-of requires at least one new token")
+    if args.best_of_score is not None and args.best_of is None:
+        parser.error("--best-of-score requires --best-of")
     logit_bias = dict(args.logit_bias)
     if len(logit_bias) != len(args.logit_bias):
         parser.error("duplicate --logit-bias token ID")
@@ -276,13 +282,16 @@ def main() -> None:
     selected_rows = list(range(len(out_ids)))
     if args.best_of is not None:
         assert generated_logprobs is not None
-        selected_rows.sort(
-            key=lambda row: -sum(
-                generated_logprobs[row][
-                    : len(trim_at_stop(out_ids[row].tolist(), len(prompt_ids), display_stops))
-                    - len(prompt_ids)
-                ]
+        def candidate_score(row: int) -> float:
+            continuation_length = (
+                len(trim_at_stop(out_ids[row].tolist(), len(prompt_ids), display_stops))
+                - len(prompt_ids)
             )
+            total = sum(generated_logprobs[row][:continuation_length])
+            return total / continuation_length if args.best_of_score == "mean" else total
+
+        selected_rows.sort(
+            key=lambda row: -candidate_score(row)
         )
         selected_rows = selected_rows[: args.num_samples]
     decoded = []

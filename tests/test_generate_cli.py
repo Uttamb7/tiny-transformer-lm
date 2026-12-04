@@ -228,12 +228,56 @@ def test_generate_cli_ranks_best_of_candidates_and_keeps_outputs_aligned(
     assert result["token_logprobs"] == [[-0.1, -0.1], [-0.2, -0.2, -0.2]]
 
 
+def test_generate_cli_can_rank_best_of_by_mean_logprob(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    tokenizer = ByteLevelBPETokenizer.train("", vocab_size=256)
+    tokenizer_path = tmp_path / "tokenizer.json"
+    tokenizer.save(tokenizer_path)
+    prompt_ids = tokenizer.encode("P")
+
+    class Model:
+        config = GPTConfig(vocab_size=tokenizer.vocab_size)
+
+        def generate(self, idx, **options):
+            rows = [
+                prompt_ids + tokenizer.encode("a!z"),
+                prompt_ids + tokenizer.encode("bcd"),
+                prompt_ids + tokenizer.encode("efg"),
+            ]
+            return torch.tensor(rows), [
+                [-0.25, -0.25, -100.0],
+                [-0.2, -0.2, -0.2],
+                [-0.2, -0.2, -0.2],
+            ]
+
+    monkeypatch.setitem(
+        generate_cli["main"].__globals__,
+        "load_model",
+        lambda checkpoint_path, device: (Model(), {"step": 0, "val_loss": 0.0}),
+    )
+    monkeypatch.setattr(
+        sys, "argv",
+        [
+            "generate.py", "--checkpoint", str(tmp_path / "unused.pt"),
+            "--tokenizer", str(tokenizer_path), "--device", "cpu", "--prompt", "P",
+            "--stop", "!", "--best-of", "3", "--num-samples", "2",
+            "--best-of-score", "mean", "--json", "--continuation-only",
+        ],
+    )
+
+    generate_cli["main"]()
+
+    assert json.loads(capsys.readouterr().out)["completions"] == ["bcd", "efg"]
+
+
 @pytest.mark.parametrize(
     "arguments,message",
     [
         (["--best-of", "1", "--num-samples", "2"], "at least --num-samples"),
         (["--best-of", "2", "--greedy"], "requires stochastic generation"),
         (["--best-of", "2", "--max-new-tokens", "0"], "at least one new token"),
+        (["--best-of-score", "mean"], "requires --best-of"),
     ],
 )
 def test_generate_cli_rejects_invalid_best_of_before_loading(arguments, message) -> None:
