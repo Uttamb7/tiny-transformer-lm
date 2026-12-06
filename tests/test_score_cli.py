@@ -1,0 +1,119 @@
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import torch
+import torch.nn.functional as F
+
+from scripts.score import score_token_ids
+from tinylm.model import GPT, GPTConfig
+from tinylm.tokenizer import ByteLevelBPETokenizer, tokenizer_sha256
+
+
+def test_score_token_ids_matches_per_token_max_context() -> None:
+    torch.manual_seed(42)
+    config = GPTConfig(
+        vocab_size=257, block_size=4, n_layer=1, n_head=1, n_embd=8, dropout=0.5
+    )
+    model = GPT(config).eval()
+    token_ids = [1, 2, 3, 4, 5, 6, 7, 8]
+    expected = []
+    with torch.no_grad():
+        for target in range(1, len(token_ids)):
+            context = token_ids[max(0, target - config.block_size) : target]
+            logits, _ = model(torch.tensor([context]))
+            expected.append(
+                F.log_softmax(logits[0, -1], dim=-1)[token_ids[target]].item()
+            )
+
+    for batch_size in (1, 2, 8):
+        result = score_token_ids(model, token_ids, batch_size)
+        assert result["num_tokens"] == len(token_ids) - 1
+        assert result["total_logprob"] == pytest.approx(math.fsum(expected), rel=1e-7)
+        assert result["mean_logprob"] == pytest.approx(
+            math.fsum(expected) / len(expected), rel=1e-7
+        )
+        assert result["perplexity"] == pytest.approx(
+            math.exp(-math.fsum(expected) / len(expected)), rel=1e-7
+        )
+        assert result["method"] == "max_context"
+
+
+def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
+    torch.manual_seed(7)
+    tokenizer = ByteLevelBPETokenizer.train("ordinary text " * 100, vocab_size=256)
+    tokenizer_path = tmp_path / "tokenizer.json"
+    tokenizer.save(tokenizer_path)
+    config = GPTConfig(
+        vocab_size=tokenizer.vocab_size,
+        block_size=4,
+        n_layer=1,
+        n_head=1,
+        n_embd=8,
+        dropout=0.0,
+    )
+    model = GPT(config).eval()
+    checkpoint_path = tmp_path / "checkpoint.pt"
+    torch.save(
+        {
+            "model_config": config.to_dict(),
+            "model_state": model.state_dict(),
+            "step": 12,
+            "tokenizer_sha256": tokenizer_sha256(tokenizer_path),
+        },
+        checkpoint_path,
+    )
+    script = Path(__file__).resolve().parents[1] / "scripts" / "score.py"
+    base = [
+        sys.executable,
+        str(script),
+        "--checkpoint",
+        str(checkpoint_path),
+        "--tokenizer",
+        str(tokenizer_path),
+        "--device",
+        "cpu",
+    ]
+
+    inline = subprocess.run(
+        base + ["--text", "abcdefgh", "--batch-size", "3"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert inline.returncode == 0, inline.stderr
+    result = json.loads(inline.stdout)
+    assert result["step"] == 12
+    assert result["num_tokens"] == len(tokenizer.encode("abcdefgh")) - 1
+    assert result["method"] == "max_context"
+
+    text_file = tmp_path / "input.txt"
+    text_file.write_text("abcdefgh", encoding="utf-8")
+    from_file = subprocess.run(
+        base + ["--text-file", str(text_file), "--batch-size", "1"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert from_file.returncode == 0, from_file.stderr
+    file_result = json.loads(from_file.stdout)
+    for field in ("total_logprob", "mean_logprob", "perplexity"):
+        assert file_result[field] == pytest.approx(result[field], rel=1e-7)
+
+    short = subprocess.run(
+        base + ["--text", "a"], capture_output=True, text=True, timeout=30
+    )
+    assert short.returncode == 2
+    assert "at least two tokens" in short.stderr
+
+    invalid_batch = subprocess.run(
+        base + ["--text", "ab", "--batch-size", "0"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert invalid_batch.returncode == 2
+    assert "positive integer" in invalid_batch.stderr
