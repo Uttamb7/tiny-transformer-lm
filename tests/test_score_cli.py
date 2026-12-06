@@ -3,14 +3,18 @@ import math
 import subprocess
 import sys
 from pathlib import Path
+from runpy import run_path
 
 import pytest
 import torch
 import torch.nn.functional as F
 
-from scripts.score import score_token_ids
 from tinylm.model import GPT, GPTConfig
 from tinylm.tokenizer import ByteLevelBPETokenizer, tokenizer_sha256
+
+score_token_ids = run_path(
+    str(Path(__file__).resolve().parents[1] / "scripts" / "score.py")
+)["score_token_ids"]
 
 
 def test_score_token_ids_matches_per_token_max_context() -> None:
