@@ -34,7 +34,7 @@ def test_score_token_ids_matches_per_token_max_context() -> None:
             )
 
     for batch_size in (1, 2, 8):
-        result = score_token_ids(model, token_ids, batch_size)
+        result = score_token_ids(model, token_ids, batch_size, include_token_logprobs=True)
         assert result["num_tokens"] == len(token_ids) - 1
         assert result["prefix_tokens"] == 0
         assert result["total_logprob"] == pytest.approx(math.fsum(expected), rel=1e-7)
@@ -45,18 +45,29 @@ def test_score_token_ids_matches_per_token_max_context() -> None:
             math.exp(-math.fsum(expected) / len(expected)), rel=1e-7
         )
         assert result["method"] == "max_context"
+        assert result["token_ids"] == token_ids[1:]
+        assert result["token_logprobs"] == pytest.approx(expected, rel=1e-7)
+        assert math.fsum(result["token_logprobs"]) == pytest.approx(
+            result["total_logprob"], rel=1e-7
+        )
 
     prefix_tokens = 3
     expected_conditional = expected[prefix_tokens - 1 :]
     for batch_size in (1, 3, 8):
         result = score_token_ids(
-            model, token_ids, batch_size, prefix_tokens=prefix_tokens
+            model,
+            token_ids,
+            batch_size,
+            prefix_tokens=prefix_tokens,
+            include_token_logprobs=True,
         )
         assert result["num_tokens"] == len(token_ids) - prefix_tokens
         assert result["prefix_tokens"] == prefix_tokens
         assert result["total_logprob"] == pytest.approx(
             math.fsum(expected_conditional), rel=1e-7
         )
+        assert result["token_ids"] == token_ids[prefix_tokens:]
+        assert result["token_logprobs"] == pytest.approx(expected_conditional, rel=1e-7)
 
 
 def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
@@ -107,6 +118,8 @@ def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
     assert result["num_tokens"] == len(tokenizer.encode("abcdefgh")) - 1
     assert result["prefix_tokens"] == 0
     assert result["method"] == "max_context"
+    assert "token_ids" not in result
+    assert "token_logprobs" not in result
 
     text_file = tmp_path / "input.txt"
     text_file.write_text("abcdefgh", encoding="utf-8")
@@ -124,7 +137,10 @@ def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
     prefix_file = tmp_path / "prefix.txt"
     prefix_file.write_text("abcd", encoding="utf-8")
     conditional = subprocess.run(
-        base + ["--text", "efgh", "--prefix-file", str(prefix_file), "--batch-size", "2"],
+        base + [
+            "--text", "efgh", "--prefix-file", str(prefix_file), "--batch-size", "2",
+            "--include-token-logprobs",
+        ],
         capture_output=True,
         text=True,
         timeout=30,
@@ -138,6 +154,11 @@ def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
     )
     assert conditional_result["prefix_tokens"] == len(prefix_ids)
     assert conditional_result["num_tokens"] == len(text_ids)
+    assert conditional_result["token_ids"] == text_ids
+    assert len(conditional_result["token_logprobs"]) == len(text_ids)
+    assert math.fsum(conditional_result["token_logprobs"]) == pytest.approx(
+        conditional_result["total_logprob"], rel=1e-7
+    )
     for field in ("total_logprob", "mean_logprob", "perplexity"):
         assert conditional_result[field] == pytest.approx(
             expected_conditional[field], rel=1e-6

@@ -31,7 +31,8 @@ def score_token_ids(
     batch_size: int = 64,
     device: str = "cpu",
     prefix_tokens: int = 0,
-) -> dict[str, int | float | str]:
+    include_token_logprobs: bool = False,
+) -> dict[str, int | float | str | list[int] | list[float]]:
     if len(token_ids) < 2:
         raise ValueError("text must encode to at least two tokens")
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
@@ -82,7 +83,7 @@ def score_token_ids(
         raise ValueError("scoring produced a non-finite result") from error
     if not all(math.isfinite(value) for value in (total, mean, perplexity)):
         raise ValueError("scoring produced a non-finite result")
-    return {
+    result: dict[str, int | float | str | list[int] | list[float]] = {
         "num_tokens": len(logprobs),
         "prefix_tokens": prefix_tokens,
         "total_logprob": total,
@@ -91,6 +92,10 @@ def score_token_ids(
         "block_size": model.config.block_size,
         "method": "max_context",
     }
+    if include_token_logprobs:
+        result["token_ids"] = token_ids[first_target:]
+        result["token_logprobs"] = logprobs
+    return result
 
 
 def main() -> None:
@@ -115,6 +120,11 @@ def main() -> None:
     parser.add_argument("--batch-size", type=positive_int, default=64)
     default_device = "cuda" if torch.cuda.is_available() else "cpu"
     parser.add_argument("--device", default=default_device)
+    parser.add_argument(
+        "--include-token-logprobs",
+        action="store_true",
+        help="include scored token IDs and per-token model log probabilities",
+    )
     args = parser.parse_args()
 
     text = args.text
@@ -160,7 +170,12 @@ def main() -> None:
         parser.error("tokenizer does not match checkpoint fingerprint")
     try:
         result = score_token_ids(
-            model, token_ids, args.batch_size, args.device, len(prefix_ids)
+            model,
+            token_ids,
+            args.batch_size,
+            args.device,
+            len(prefix_ids),
+            args.include_token_logprobs,
         )
     except ValueError as error:
         parser.error(str(error))
