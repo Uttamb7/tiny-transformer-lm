@@ -36,6 +36,7 @@ def test_score_token_ids_matches_per_token_max_context() -> None:
     for batch_size in (1, 2, 8):
         result = score_token_ids(model, token_ids, batch_size)
         assert result["num_tokens"] == len(token_ids) - 1
+        assert result["prefix_tokens"] == 0
         assert result["total_logprob"] == pytest.approx(math.fsum(expected), rel=1e-7)
         assert result["mean_logprob"] == pytest.approx(
             math.fsum(expected) / len(expected), rel=1e-7
@@ -44,6 +45,18 @@ def test_score_token_ids_matches_per_token_max_context() -> None:
             math.exp(-math.fsum(expected) / len(expected)), rel=1e-7
         )
         assert result["method"] == "max_context"
+
+    prefix_tokens = 3
+    expected_conditional = expected[prefix_tokens - 1 :]
+    for batch_size in (1, 3, 8):
+        result = score_token_ids(
+            model, token_ids, batch_size, prefix_tokens=prefix_tokens
+        )
+        assert result["num_tokens"] == len(token_ids) - prefix_tokens
+        assert result["prefix_tokens"] == prefix_tokens
+        assert result["total_logprob"] == pytest.approx(
+            math.fsum(expected_conditional), rel=1e-7
+        )
 
 
 def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
@@ -92,6 +105,7 @@ def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
     result = json.loads(inline.stdout)
     assert result["step"] == 12
     assert result["num_tokens"] == len(tokenizer.encode("abcdefgh")) - 1
+    assert result["prefix_tokens"] == 0
     assert result["method"] == "max_context"
 
     text_file = tmp_path / "input.txt"
@@ -107,6 +121,39 @@ def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
     for field in ("total_logprob", "mean_logprob", "perplexity"):
         assert file_result[field] == pytest.approx(result[field], rel=1e-7)
 
+    prefix_file = tmp_path / "prefix.txt"
+    prefix_file.write_text("abcd", encoding="utf-8")
+    conditional = subprocess.run(
+        base + ["--text", "efgh", "--prefix-file", str(prefix_file), "--batch-size", "2"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert conditional.returncode == 0, conditional.stderr
+    conditional_result = json.loads(conditional.stdout)
+    prefix_ids = tokenizer.encode("abcd")
+    text_ids = tokenizer.encode("efgh")
+    expected_conditional = score_token_ids(
+        model, prefix_ids + text_ids, 1, prefix_tokens=len(prefix_ids)
+    )
+    assert conditional_result["prefix_tokens"] == len(prefix_ids)
+    assert conditional_result["num_tokens"] == len(text_ids)
+    for field in ("total_logprob", "mean_logprob", "perplexity"):
+        assert conditional_result[field] == pytest.approx(
+            expected_conditional[field], rel=1e-6
+        )
+
+    inline_prefix = subprocess.run(
+        base + ["--text", "efgh", "--prefix", "abcd", "--batch-size", "1"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert inline_prefix.returncode == 0, inline_prefix.stderr
+    assert json.loads(inline_prefix.stdout)["total_logprob"] == pytest.approx(
+        conditional_result["total_logprob"], rel=1e-6
+    )
+
     short = subprocess.run(
         base + ["--text", "a"], capture_output=True, text=True, timeout=30
     )
@@ -121,3 +168,12 @@ def test_score_cli_reads_text_and_validates_inputs(tmp_path: Path) -> None:
     )
     assert invalid_batch.returncode == 2
     assert "positive integer" in invalid_batch.stderr
+
+    empty_prefix = subprocess.run(
+        base + ["--text", "ab", "--prefix", ""],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert empty_prefix.returncode == 2
+    assert "prefix must encode to at least one token" in empty_prefix.stderr

@@ -26,12 +26,23 @@ def positive_int(value: str) -> int:
 
 @torch.no_grad()
 def score_token_ids(
-    model: GPT, token_ids: list[int], batch_size: int = 64, device: str = "cpu"
+    model: GPT,
+    token_ids: list[int],
+    batch_size: int = 64,
+    device: str = "cpu",
+    prefix_tokens: int = 0,
 ) -> dict[str, int | float | str]:
     if len(token_ids) < 2:
         raise ValueError("text must encode to at least two tokens")
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
         raise ValueError("batch_size must be a positive integer")
+    if (
+        not isinstance(prefix_tokens, int)
+        or isinstance(prefix_tokens, bool)
+        or prefix_tokens < 0
+        or prefix_tokens >= len(token_ids)
+    ):
+        raise ValueError("prefix_tokens must be a nonnegative integer smaller than the sequence")
     if any(
         not isinstance(token_id, int)
         or isinstance(token_id, bool)
@@ -42,7 +53,8 @@ def score_token_ids(
 
     model.eval()
     by_context: dict[int, list[int]] = {}
-    for target in range(1, len(token_ids)):
+    first_target = max(1, prefix_tokens)
+    for target in range(first_target, len(token_ids)):
         by_context.setdefault(min(target, model.config.block_size), []).append(target)
 
     logprobs: list[float] = []
@@ -72,6 +84,7 @@ def score_token_ids(
         raise ValueError("scoring produced a non-finite result")
     return {
         "num_tokens": len(logprobs),
+        "prefix_tokens": prefix_tokens,
         "total_logprob": total,
         "mean_logprob": mean,
         "perplexity": perplexity,
@@ -91,6 +104,14 @@ def main() -> None:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--text")
     source.add_argument("--text-file", type=Path)
+    prefix_source = parser.add_mutually_exclusive_group()
+    prefix_source.add_argument(
+        "--prefix", help="condition on this text without including its tokens in the score"
+    )
+    prefix_source.add_argument(
+        "--prefix-file", type=Path,
+        help="read a UTF-8 conditioning prefix from this file",
+    )
     parser.add_argument("--batch-size", type=positive_int, default=64)
     default_device = "cuda" if torch.cuda.is_available() else "cpu"
     parser.add_argument("--device", default=default_device)
@@ -104,10 +125,23 @@ def main() -> None:
             parser.error(f"cannot read --text-file {args.text_file}: {error}")
     assert text is not None
 
+    prefix = args.prefix
+    if args.prefix_file is not None:
+        try:
+            prefix = args.prefix_file.read_bytes().decode("utf-8")
+        except (OSError, UnicodeError) as error:
+            parser.error(f"cannot read --prefix-file {args.prefix_file}: {error}")
+
     tokenizer = ByteLevelBPETokenizer.load(args.tokenizer)
-    token_ids = tokenizer.encode(text)
-    if len(token_ids) < 2:
+    text_ids = tokenizer.encode(text)
+    prefix_ids = tokenizer.encode(prefix) if prefix is not None else []
+    if prefix is None and len(text_ids) < 2:
         parser.error("text must encode to at least two tokens")
+    if prefix is not None and not prefix_ids:
+        parser.error("prefix must encode to at least one token")
+    if prefix is not None and not text_ids:
+        parser.error("text must encode to at least one token")
+    token_ids = prefix_ids + text_ids
 
     checkpoint = torch.load(args.checkpoint, map_location=args.device, weights_only=False)
     config = GPTConfig.from_dict(checkpoint["model_config"])
@@ -125,7 +159,9 @@ def main() -> None:
     ):
         parser.error("tokenizer does not match checkpoint fingerprint")
     try:
-        result = score_token_ids(model, token_ids, args.batch_size, args.device)
+        result = score_token_ids(
+            model, token_ids, args.batch_size, args.device, len(prefix_ids)
+        )
     except ValueError as error:
         parser.error(str(error))
     result["step"] = checkpoint.get("step")
